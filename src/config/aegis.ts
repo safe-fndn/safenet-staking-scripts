@@ -22,7 +22,10 @@ export type AegisConfiguration = {
 		staking: IndexedContract;
 		/** The delegate registry that validator stakers set commission beneficiaries in. */
 		delegateRegistry: IndexedContract;
-		/** The Chainalysis sanctions list oracle. */
+		/**
+		 * The Chainalysis sanctions list oracle (historical events only; Chainalysis stopped
+		 * updating 0x40C57923924B5c5c5455c48D93317139ADDaC8fb in March 2026).
+		 */
 		sanctionsList: IndexedContract;
 		cumulativeMerkleDrop: Address;
 		/** The Zodiac Reality Module on the Governance Safe that distributions are proposed to. */
