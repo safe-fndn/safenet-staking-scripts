@@ -51,7 +51,7 @@ main(
 		for (const account of result.newlyApproved) {
 			console.log(`New KYC Approval:   ${account}`);
 		}
-		console.log(`Transaction Hash:   ${result.proposal.transaction.hash}`);
+		console.log(`Zodiac Tx Hash:     ${result.proposal.transaction.hash}`);
 		console.log(`Onchain Block:      ${onchain.blockNumber}`);
 		const matching = onchain.matching[0];
 		if (matching !== undefined) {
