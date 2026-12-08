@@ -163,6 +163,9 @@ const lookup = (chain: ReturnType<typeof fakeChain>) =>
 const entry = (text = QUESTION, nonce = 0n) => ({
 	questionId: questionId(text, CONFIG, nonce),
 	question: text,
+	// The module log and its oracle log share a transaction, and `oracleLog` creates at t=1.
+	transactionHash: toHex(FROM + 1n, { size: 32 }),
+	created: 1n,
 });
 
 describe("findProposal", () => {

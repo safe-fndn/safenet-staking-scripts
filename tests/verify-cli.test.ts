@@ -1,7 +1,8 @@
-import { type Hex, zeroHash } from "viem";
+import { type Hex, keccak256, zeroHash } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AEGIS_PARAMETERS } from "../src/config/aegis.js";
 import { actionBundles } from "../src/distribution/actions.js";
+import { realityUrl, transactionUrl } from "../src/distribution/questions.js";
 import { buildQuestion, proposal, questionId } from "../src/distribution/transactions.js";
 import type { Verification } from "../src/distribution/verify.js";
 import { CONFIG, UPDATE } from "./harness/governance.js";
@@ -101,14 +102,24 @@ const run = async (...flags: string[]) => {
 		.join("\n");
 };
 
+const ASKED = (id: Hex) => ({
+	transactionHash: keccak256(id),
+	// 2026-12-08T10:39:11Z
+	created: 1796726351n,
+});
+
 const matching = (current = questionId(QUESTION, CONFIG, 2n), executed = false) => {
 	result.outcome = "matching";
-	result.onchain.matching = [0n, 2n].map((nonce) => ({
-		questionId: questionId(QUESTION, CONFIG, nonce),
-		question: QUESTION,
-		currentQuestionId: current,
-		executed,
-	}));
+	result.onchain.matching = [0n, 2n].map((nonce) => {
+		const id = questionId(QUESTION, CONFIG, nonce);
+		return {
+			questionId: id,
+			question: QUESTION,
+			...ASKED(id),
+			currentQuestionId: current,
+			executed,
+		};
+	});
 };
 
 describe("cmd:verify", () => {
@@ -171,6 +182,58 @@ describe("cmd:verify", () => {
 		},
 	);
 
+	describe("question details", () => {
+		const current = questionId(QUESTION, CONFIG, 2n);
+		const older = questionId(QUESTION, CONFIG, 0n);
+		const at = (output: string, id: Hex) => {
+			const rows = output.split("\n");
+			const start = rows.findIndex(
+				(row) => row.startsWith("Matching Question:  ") && row.endsWith(id),
+			);
+			expect(start).toBeGreaterThanOrEqual(0);
+			const end = rows.findIndex((row, i) => i > start && !row.startsWith("  "));
+			return rows.slice(start + 1, end);
+		};
+		const details = (id: Hex) => [
+			`  Reality.eth:      ${realityUrl(CONFIG.oracle, id)}`,
+			`  Asked:            2026-12-08T10:39:11.000Z ${transactionUrl(ASKED(id).transactionHash)}`,
+		];
+
+		it("links Reality.eth and the asking transaction under every matching question", async () => {
+			matching(current, false);
+			const output = await run();
+			for (const id of [older, current]) expect(at(output, id)).toEqual(details(id));
+		});
+
+		it("details every other question too", async () => {
+			result.outcome = "different";
+			const id = questionId("first", CONFIG);
+			result.onchain.different = [{ question: "first", questionId: id, ...ASKED(id) }];
+			expect(await run()).toContain(
+				[
+					`Other questions:    ${id} does not propose this distribution: answer No`,
+					...details(id),
+				].join("\n"),
+			);
+		});
+
+		it("details a matching and an other question in the same run", async () => {
+			matching(current, false);
+			const id = questionId("first", CONFIG);
+			result.outcome = "different";
+			result.onchain.different = [{ question: "first", questionId: id, ...ASKED(id) }];
+			const output = await run();
+			expect(at(output, current)).toEqual(details(current));
+			expect(output).toContain(
+				[
+					`Other questions:    ${id} does not propose this distribution: answer No`,
+					...details(id),
+				].join("\n"),
+			);
+			expect(process.exitCode).toBe(1);
+		});
+	});
+
 	it.each([zeroHash, `0x${"ff".repeat(32)}` as Hex])(
 		"preserves cleared/invalidated mapping %s",
 		async (current) => {
@@ -183,10 +246,10 @@ describe("cmd:verify", () => {
 	it.each([false, true])("names every conflict and fails with matching=%s", async (hasMatch) => {
 		if (hasMatch) matching();
 		result.outcome = "different";
-		result.onchain.different = ["first", "second"].map((question) => ({
-			question,
-			questionId: questionId(question, CONFIG),
-		}));
+		result.onchain.different = ["first", "second"].map((question) => {
+			const id = questionId(question, CONFIG);
+			return { question, questionId: id, ...ASKED(id) };
+		});
 		const output = await run("--cid", UPDATE.cid.toString());
 		for (const question of result.onchain.different) {
 			expect(output).toContain(

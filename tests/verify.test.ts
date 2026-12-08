@@ -202,6 +202,8 @@ const fakeChain = (
 const entry = (question = QUESTION, nonce = 0n) => ({
 	questionId: questionId(question, CONFIG, nonce),
 	question,
+	transactionHash: zeroHash,
+	created: 1n,
 });
 
 describe("verifyProposal", () => {

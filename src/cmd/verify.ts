@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { AEGIS_PARAMETERS } from "../config/aegis.js";
+import { questionLines } from "../distribution/questions.js";
 import { verifyProposal } from "../distribution/verify.js";
 import { Safenet } from "../safenet.js";
 import { main } from "../utils/args.js";
@@ -19,6 +20,7 @@ main(
 		const config = { ...args, ...AEGIS_PARAMETERS };
 		const safenet = await Safenet.create(config);
 		const { distribution: result, onchain, outcome } = await verifyProposal(safenet, config);
+		const { governance } = result;
 		let stakeRewards = 0n;
 		let commission = 0n;
 		let sentinelRewards = 0n;
@@ -63,6 +65,7 @@ main(
 			);
 			for (const question of onchain.matching) {
 				console.log(`Matching Question:  ${question.questionId}`);
+				for (const text of questionLines(question, governance.oracle)) console.log(text);
 			}
 		} else {
 			console.log(
@@ -73,6 +76,7 @@ main(
 			console.log(
 				`Other questions:    ${question.questionId} does not propose this distribution: answer No`,
 			);
+			for (const text of questionLines(question, governance.oracle)) console.log(text);
 		}
 		const cidMismatch = args.cid !== undefined && args.cid !== result.cid.toString();
 		if (cidMismatch) {

@@ -56,7 +56,7 @@ Run `cmd:verify` again after the proposal and before every answer. It rebuilds t
 | `CID mismatch: expected <cid>, derived <cid>`, `FAILED`                                                      | 1    | Your checkout derives another package. Compare code, lockfile and `kyc.json`.                                                                   |
 | An error                                                                                                     | 1    | Not verified. A period that has not settled fails here too.                                                                                     |
 
-Then review the summary. `Zodiac Tx Hash` is the Reality Module's hash of the Governance Safe batch, not an Ethereum transaction.
+Then review the summary. `Zodiac Tx Hash` is the Reality Module's hash of the Governance Safe batch, not an Ethereum transaction. Under each question you get its Reality.eth link, and when and in which transaction it was asked.
 
 - The period, the previous and package CIDs, the Merkle root, the `Additional Amount` transferred to the drop, the validator stake rewards, commission and unpaid budget, and the sentinel grants and forfeitures. Reward totals are before sanctions and KYC filters; withheld amounts stay funded in `Additional Amount`.
 - `Sanctions Lists`: the `data-YYYY-MM-DD` snapshot release of the sanctions lists, the newest whose UTC day ended by the period end. `cmd:sanctions` uses the moving `latest` lists instead.
