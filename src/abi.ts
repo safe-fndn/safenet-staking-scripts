@@ -84,6 +84,9 @@ export const REALITY_ETH_ERC20_ABI = parseAbi([
 	"function isFinalized(bytes32 question_id) external view returns (bool)",
 	"function getHistoryHash(bytes32 question_id) external view returns (bytes32)",
 	"function getFinalizeTS(bytes32 question_id) external view returns (uint32)",
+	"function isPendingArbitration(bytes32 question_id) external view returns (bool)",
+	"function getBestAnswer(bytes32 question_id) external view returns (bytes32)",
+	"function getBond(bytes32 question_id) external view returns (uint256)",
 	"function claimWinnings(bytes32 question_id, bytes32[] history_hashes, address[] addrs, uint256[] bonds, bytes32[] answers) external",
 	"function balanceOf(address account) external view returns (uint256)",
 ]);
