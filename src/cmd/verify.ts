@@ -2,7 +2,7 @@
 
 import { z } from "zod";
 import { AEGIS_PARAMETERS } from "../config/aegis.js";
-import { questionLines } from "../distribution/questions.js";
+import { executableLine, questionLines } from "../distribution/questions.js";
 import { verifyProposal } from "../distribution/verify.js";
 import { Safenet } from "../safenet.js";
 import { main } from "../utils/args.js";
@@ -19,7 +19,13 @@ main(
 	async (args) => {
 		const config = { ...args, ...AEGIS_PARAMETERS };
 		const safenet = await Safenet.create(config);
-		const { distribution: result, onchain, outcome } = await verifyProposal(safenet, config);
+		const {
+			distribution: result,
+			onchain,
+			questions,
+			policy,
+			outcome,
+		} = await verifyProposal(safenet, config);
 		const { governance } = result;
 		let stakeRewards = 0n;
 		let commission = 0n;
@@ -65,7 +71,17 @@ main(
 			);
 			for (const question of onchain.matching) {
 				console.log(`Matching Question:  ${question.questionId}`);
-				for (const text of questionLines(question, governance.oracle)) console.log(text);
+				const status = questions[question.questionId];
+				for (const text of questionLines(question, status, governance.oracle)) console.log(text);
+				// Only the question the module's mapping points at can execute, and only once.
+				if (
+					policy !== null &&
+					question.questionId === matching.currentQuestionId &&
+					!matching.executed
+				) {
+					const executable = executableLine(status, policy);
+					if (executable !== null) console.log(executable);
+				}
 			}
 		} else {
 			console.log(
@@ -76,7 +92,13 @@ main(
 			console.log(
 				`Other questions:    ${question.questionId} does not propose this distribution: answer No`,
 			);
-			for (const text of questionLines(question, governance.oracle)) console.log(text);
+			for (const text of questionLines(
+				question,
+				questions[question.questionId],
+				governance.oracle,
+			)) {
+				console.log(text);
+			}
 		}
 		const cidMismatch = args.cid !== undefined && args.cid !== result.cid.toString();
 		if (cidMismatch) {

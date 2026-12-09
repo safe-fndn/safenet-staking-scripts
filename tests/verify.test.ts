@@ -127,9 +127,35 @@ const pair = (text = QUESTION, nonce = 0n, block = FROM, cid = PROPOSAL.proposal
 	),
 ];
 
+type OracleState = {
+	bestAnswer: Hex;
+	bond: bigint;
+	finalized: boolean;
+	finalizeTs: number;
+	pending: boolean;
+};
+const IDLE: OracleState = {
+	bestAnswer: zeroHash,
+	bond: 0n,
+	finalized: false,
+	finalizeTs: 0,
+	pending: false,
+};
+
 const fakeChain = (
 	logs: ReturnType<typeof pair> = [],
-	{ executed = false, current = PROPOSAL.questionId, genesis = 0n } = {},
+	{
+		executed = false,
+		current = PROPOSAL.questionId,
+		genesis = 0n,
+		states = {} as Record<Hex, Partial<OracleState>>,
+		// What the module reports at the lookup block, which the export may not have seen.
+		policy = {
+			minimumBond: CONFIG.minimumBond,
+			questionCooldown: CONFIG.questionCooldown,
+			answerExpiration: CONFIG.answerExpiration,
+		},
+	} = {},
 ) => {
 	const filters: { address: Address; topics: (Hex | null)[]; fromBlock: Hex; toBlock: Hex }[] = [];
 	const client = createClient({
@@ -154,9 +180,36 @@ const fakeChain = (
 						);
 					}
 					if (method === "eth_call") {
-						const [{ data }, block] = params as [{ data: Hex }, Hex];
+						const [{ to, data }, block] = params as [{ to: Address; data: Hex }, Hex];
 						expect(block).toBe(toHex(HEAD));
+						if (to.toLowerCase() === CONFIG.oracle.toLowerCase()) {
+							const call = decodeFunctionData({ abi: REALITY_ETH_ERC20_ABI, data });
+							const state = { ...IDLE, ...states[call.args?.[0] as Hex] };
+							const results = {
+								getBestAnswer: state.bestAnswer,
+								getBond: state.bond,
+								isFinalized: state.finalized,
+								getFinalizeTS: state.finalizeTs,
+								isPendingArbitration: state.pending,
+							} as const;
+							return encodeFunctionResult({
+								abi: REALITY_ETH_ERC20_ABI,
+								functionName: call.functionName,
+								result: results[call.functionName as keyof typeof results],
+							} as never);
+						}
 						const { functionName } = decodeFunctionData({ abi: REALITY_MODULE_ABI, data });
+						if (
+							functionName === "minimumBond" ||
+							functionName === "questionCooldown" ||
+							functionName === "answerExpiration"
+						) {
+							return encodeFunctionResult({
+								abi: REALITY_MODULE_ABI,
+								functionName,
+								result: policy[functionName],
+							} as never);
+						}
 						if (functionName === "questionIds" || functionName === "executedProposalTransactions") {
 							return encodeFunctionResult({
 								abi: REALITY_MODULE_ABI,
@@ -216,6 +269,8 @@ describe("verifyProposal", () => {
 		expect(result).toEqual({
 			distribution,
 			onchain: { blockNumber: HEAD, matching: [], different: [] },
+			questions: {},
+			policy: null,
 			outcome: "none yet",
 		});
 		expect(result.distribution).not.toHaveProperty("dir");
@@ -231,6 +286,49 @@ describe("verifyProposal", () => {
 		]);
 		expect(result.onchain.different).toEqual([]);
 		expect(await readdir(temporary)).toEqual([]);
+	});
+
+	it("reads the oracle state of every question, matching and different", async () => {
+		const id = questionId(QUESTION, CONFIG);
+		const otherId = questionId(DIFFERENT, CONFIG);
+		const yes = toHex(1n, { size: 32 });
+		const result = await fakeChain([...pair(), ...pair(DIFFERENT)], {
+			states: {
+				[id]: { bestAnswer: yes, bond: 10n ** 22n, finalized: true, finalizeTs: 150 },
+				[otherId]: { pending: true },
+			},
+		}).run();
+		expect(result.questions).toEqual({
+			[id]: {
+				bestAnswer: yes,
+				bond: 10n ** 22n,
+				finalized: true,
+				finalizeTimestamp: 150n,
+				pendingArbitration: false,
+			},
+			[otherId]: {
+				bestAnswer: zeroHash,
+				bond: 0n,
+				finalized: false,
+				finalizeTimestamp: 0n,
+				pendingArbitration: true,
+			},
+		});
+	});
+
+	it("reads the execution policy at the lookup block, not the export's", async () => {
+		const policy = {
+			minimumBond: CONFIG.minimumBond * 2n,
+			questionCooldown: CONFIG.questionCooldown + 3600,
+			answerExpiration: 0,
+		};
+		const result = await fakeChain(pair(), { policy }).run();
+		expect(result.policy).toEqual(policy);
+		expect(result.distribution.governance.questionCooldown).toBe(CONFIG.questionCooldown);
+	});
+
+	it("reads no execution policy without a matching question", async () => {
+		expect((await fakeChain(pair(DIFFERENT)).run()).policy).toBeNull();
 	});
 
 	it("retains re-asked matches and the current question mapping", async () => {
