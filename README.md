@@ -151,6 +151,8 @@ The summary prints the previous and package CIDs, period and consensus settlemen
 
 It also prints the Zodiac transaction hash (`Zodiac Tx Hash`, the module's hash of the Governance Safe batch, not an Ethereum transaction) and the Ethereum block used for proposal lookup. Matching questions are listed by their observed IDs, alongside the module's current question mapping and execution flag. A re-asked question can match even when its ID differs from the original; cleared or invalidated mappings are printed unchanged. Execution status reports the module's flag, without checking oracle answers, bonds or execution readiness.
 
+Under every matching question and every other question it prints a Reality.eth link, and the UTC time and Etherscan link of the transaction that asked it.
+
 - With no proposal yet, it prints `Proposal: none yet` and `OK`, and exits 0 if `--cid` is omitted or matches.
 - With only matching questions, it prints the current mapping and execution status, then `OK`, and exits 0 if `--cid` is omitted or matches.
 - With any different question, including alongside matching questions, it names every conflicting question with `answer No`, prints `FAILED`, and exits nonzero. Every question the Reality Module asked since the settlement block is checked, whatever its proposal ID, since a Yes to any of them executes transactions from the Governance Safe.

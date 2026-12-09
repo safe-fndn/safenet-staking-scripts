@@ -6,7 +6,14 @@ import { REALITY_ETH_ERC20_ABI, REALITY_MODULE_ABI } from "../abi.js";
 import { type Backoff, backoff } from "../utils/backoff.js";
 import { buildQuestion, type Proposal } from "./transactions.js";
 
-export type ProposalQuestion = { questionId: Hex; question: string };
+export type ProposalQuestion = {
+	questionId: Hex;
+	question: string;
+	/** The transaction that emitted `ProposalQuestionCreated`, which also asked the oracle. */
+	transactionHash: Hex;
+	/** The oracle's creation timestamp of the question, in seconds. */
+	created: bigint;
+};
 
 export type OnchainProposal = {
 	blockNumber: bigint;
@@ -57,6 +64,7 @@ export const findProposal = async (
 	for (const {
 		args: { questionId },
 		blockNumber: questionBlock,
+		transactionHash,
 	} of logs) {
 		if (seen.has(questionId)) continue;
 		seen.add(questionId);
@@ -77,7 +85,12 @@ export const findProposal = async (
 				`expected one LogNewQuestion for ${questionId} from oracle ${oracle}, found ${questions.length}`,
 			);
 		}
-		const question = { questionId, question: questions[0].args.question };
+		const question = {
+			questionId,
+			question: questions[0].args.question,
+			transactionHash,
+			created: questions[0].args.created,
+		};
 		(question.question === expected ? matching : result.different).push(question);
 	}
 	if (matching.length > 0) {
