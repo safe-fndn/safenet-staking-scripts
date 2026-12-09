@@ -129,7 +129,7 @@ describe("cmd:verify", () => {
 				"Sanctions Lists:    data-2026-10-26",
 				"New KYC Approvals:  1",
 				`New KYC Approval:   ${ACTOR}`,
-				`Transaction Hash:   ${PROPOSAL.transaction.hash}`,
+				`Zodiac Tx Hash:     ${PROPOSAL.transaction.hash}`,
 				"Onchain Block:      101",
 				"Proposal:           none yet",
 				"OK",

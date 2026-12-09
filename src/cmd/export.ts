@@ -61,7 +61,7 @@ main(
 					`(${amount(result.sentinelRewards)} each, forfeited ${amount(result.forfeited)})`,
 			);
 			console.log(`Sanctions Lists:    ${result.sanctionsRelease}`);
-			console.log(`Transaction Hash:   ${result.proposal.transaction.hash}`);
+			console.log(`Zodiac Tx Hash:     ${result.proposal.transaction.hash}`);
 			console.log(`Question ID:        ${result.proposal.questionId}`);
 			for (const account of result.newlyApproved) {
 				console.log(`New KYC Approval:   ${account}`);
