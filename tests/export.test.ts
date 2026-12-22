@@ -26,7 +26,6 @@ import {
 	exportPackage,
 } from "../src/distribution/export.js";
 import { packDirectory } from "../src/distribution/ipfs.js";
-import { kyc } from "../src/distribution/kyc.js";
 import { ENS_REGISTRY } from "../src/distribution/previous.js";
 import { encodeContenthash, zProposal } from "../src/distribution/transactions.js";
 import { MerkleDb } from "../src/merkledb/index.js";
@@ -44,6 +43,18 @@ import { CONFIG, CUMULATIVE_MERKLE_DROP, SAFE_TOKEN } from "./harness/governance
 import { attestedTransaction, sentinelRequest } from "./harness/presets.js";
 import { createTestParameters, type Scenario } from "./harness/scenario.js";
 import { emptyBlocks, namedAddress, parseSafe } from "./harness/utils.js";
+
+// The export reads the committed KYC file, whose threshold and approvals SEF changes every few
+// periods, so the tests pin their own: a 7,500 SAFE threshold, and only the second sentinel
+// approved.
+vi.mock("../src/distribution/kyc.js", async (importOriginal) => {
+	const { parseUnits } = await import("viem");
+	const { namedAddress } = await import("./harness/utils.js");
+	return {
+		...(await importOriginal<typeof import("../src/distribution/kyc.js")>()),
+		kyc: () => ({ threshold: parseUnits("7500", 18), accounts: [namedAddress("sentinel2")] }),
+	};
+});
 
 const TWO_WEEKS = 14n * 24n * 60n * 60n;
 const BLOCK_NUMBER = 26300000n;
@@ -497,7 +508,7 @@ describe("exportPackage", () => {
 			sanctionsRelease: SANCTIONS.release,
 			additionalAmount: totalRewards - (totalRewards % 2n) + 2n * sentinelRewards,
 			merkleRoot: expect.stringMatching(/^0x[0-9a-f]{64}$/),
-			newlyApproved: kyc().accounts,
+			newlyApproved: [namedAddress("sentinel2")],
 			cid: packed.cid,
 			car: packed.car,
 			dir: result.dir,
@@ -505,8 +516,8 @@ describe("exportPackage", () => {
 			bundles: expect.anything(),
 		});
 
-		// Every payout is at or above the 7,500 SAFE KYC threshold, and no recipient is approved, so
-		// all of them are withheld in `kycAmount` rather than claimable, and none is in the tree.
+		// Every payout is at or above the 7,500 SAFE KYC threshold, so all of them are withheld in
+		// `kycAmount` and left out of the tree, except for the approved second sentinel's.
 		const entry = (account: string) => {
 			const [path] = Object.keys(tree).filter((path) =>
 				path.endsWith(`${account.toLowerCase()}.json`),
@@ -516,7 +527,6 @@ describe("exportPackage", () => {
 		for (const [account, amount] of [
 			["aliceStaker", totalRewards / 2n],
 			["sentinel1", sentinelRewards],
-			["sentinel2", sentinelRewards],
 		] as const) {
 			expect(entry(namedAddress(account)), account).toMatchObject({
 				cumulativeAmount: "0",
@@ -524,6 +534,12 @@ describe("exportPackage", () => {
 				proof: null,
 			});
 		}
+		expect(entry(namedAddress("sentinel2"))).toMatchObject({
+			cumulativeAmount: `${sentinelRewards}`,
+			kycAmount: "0",
+			kyc: true,
+			proof: expect.any(Array),
+		});
 
 		// The proposal is about the package, and its bundles are created at the settlement.
 		const proposal = zProposal.parse(JSON.parse(canonicalJson(result.proposal)));
