@@ -1,7 +1,25 @@
-import { type Address, decodeFunctionData, type Hex, zeroHash } from "viem";
+import {
+	type Address,
+	createClient,
+	custom,
+	decodeFunctionData,
+	encodeAbiParameters,
+	encodeEventTopics,
+	encodeFunctionResult,
+	type Hex,
+	toHex,
+	zeroHash,
+} from "viem";
 import { describe, expect, it } from "vitest";
 import { REALITY_ETH_ERC20_ABI } from "../abi.js";
-import { type Answer, claimArguments, claimBundle, type QuestionClaim } from "./claim.js";
+import { backoff } from "../utils/backoff.js";
+import {
+	type Answer,
+	claimArguments,
+	claimBundle,
+	type QuestionClaim,
+	questionClaim,
+} from "./claim.js";
 
 // The answers to the period 2 question on mainnet, oldest first. Its winnings were claimed in
 // 0x2340cc0ce358ad3553e2917613de5181adb7b0b5652562f64e679aa73108d503 with the same arguments.
@@ -113,5 +131,194 @@ describe("claimBundle", () => {
 				[YES, NO, YES],
 			],
 		});
+	});
+});
+
+// A chain whose block `n` has timestamp `12 n`, up to block `HEAD`.
+const HEAD = 2000n;
+const BLOCK_TIME = 12n;
+// A 600 second (50 block) timeout.
+const TIMEOUT = 600n;
+const fastBackoff = backoff({ delays: [0, 0] });
+
+type Logged = Answer & { block: bigint };
+
+/** Serves the oracle state and the `LogNewAnswer` logs of `answers`, recording log ranges. */
+const fakeOracle = (
+	answers: Logged[],
+	{ finalizeTimestamp = 0n, finalized = true, historyHash = H3 } = {},
+) => {
+	const ranges: [bigint, bigint][] = [];
+	const client = createClient({
+		transport: custom(
+			{
+				async request({ method, params }) {
+					if (method === "eth_blockNumber") return toHex(HEAD);
+					if (method === "eth_getBlockByNumber") {
+						const [tag] = params as [string];
+						const number = tag === "latest" ? HEAD : BigInt(tag);
+						return { number: toHex(number), timestamp: toHex(number * BLOCK_TIME) };
+					}
+					if (method === "eth_getLogs") {
+						const [filter] = params as [
+							{ address: Address; topics: (Hex | null)[]; fromBlock: Hex; toBlock: Hex },
+						];
+						expect(filter.address.toLowerCase()).toBe(ORACLE.toLowerCase());
+						expect(filter.topics[1]).toBe(QUESTION_ID);
+						const [from, to] = [BigInt(filter.fromBlock), BigInt(filter.toBlock)];
+						ranges.push([from, to]);
+						return answers
+							.filter(({ block }) => block >= from && block <= to)
+							.map((answer, i) => ({
+								address: ORACLE.toLowerCase(),
+								topics: encodeEventTopics({
+									abi: REALITY_ETH_ERC20_ABI,
+									eventName: "LogNewAnswer",
+									args: { question_id: QUESTION_ID, user: answer.user },
+								}),
+								data: encodeAbiParameters(
+									[
+										{ type: "bytes32" },
+										{ type: "bytes32" },
+										{ type: "uint256" },
+										{ type: "uint256" },
+										{ type: "bool" },
+									],
+									[
+										answer.answer,
+										answer.historyHash,
+										answer.bond,
+										answer.block * BLOCK_TIME,
+										answer.isCommitment,
+									],
+								),
+								blockNumber: toHex(answer.block),
+								blockHash: toHex(answer.block, { size: 32 }),
+								transactionHash: toHex(answer.block, { size: 32 }),
+								transactionIndex: "0x0",
+								logIndex: toHex(i),
+								removed: false,
+							}));
+					}
+					if (method === "eth_call") {
+						const [{ to, data }] = params as [{ to: Address; data: Hex }];
+						expect(to.toLowerCase()).toBe(ORACLE.toLowerCase());
+						const { functionName } = decodeFunctionData({ abi: REALITY_ETH_ERC20_ABI, data });
+						const results: Record<string, unknown> = {
+							isFinalized: finalized,
+							getFinalizeTS: Number(finalizeTimestamp),
+							getTimeout: Number(TIMEOUT),
+							getHistoryHash: historyHash,
+							balanceOf: 0n,
+						};
+						return encodeFunctionResult({
+							abi: REALITY_ETH_ERC20_ABI,
+							functionName,
+							result: results[functionName],
+						} as never);
+					}
+					throw new Error(`unexpected RPC ${method}`);
+				},
+			},
+			{ retryCount: 0 },
+		),
+	});
+	return { client, ranges };
+};
+
+const lookup = (oracle: ReturnType<typeof fakeOracle>, blockPageSize: bigint) =>
+	questionClaim(
+		oracle.client,
+		{ oracle: ORACLE, questionId: QUESTION_ID, blockPageSize },
+		{ withBackoff: fastBackoff },
+	);
+
+// The answers at blocks 910, 911 and 950, each less than a timeout after the one before it. The
+// question finalizes a timeout after the last answer, at block 1000.
+const [A1, A2, A3] = ANSWERS;
+const LOGGED: Logged[] = [
+	{ ...A1, block: 910n },
+	{ ...A2, block: 911n },
+	{ ...A3, block: 950n },
+];
+const FINALIZED = 950n * BLOCK_TIME + TIMEOUT;
+
+describe("questionClaim", () => {
+	it("finds a single answer in the page at the finalization", async () => {
+		const oracle = fakeOracle([{ ...A1, block: 980n }], {
+			finalizeTimestamp: 980n * BLOCK_TIME + TIMEOUT,
+			historyHash: H1,
+		});
+		const claim = await lookup(oracle, 100n);
+		expect(claim).toEqual({
+			blockNumber: HEAD,
+			questionId: QUESTION_ID,
+			finalized: true,
+			finalizeTimestamp: 980n * BLOCK_TIME + TIMEOUT,
+			historyHash: H1,
+			answers: [A1],
+			balances: { [PROPOSER]: 0n },
+		});
+		expect(oracle.ranges).toEqual([[931n, 1030n]]);
+	});
+
+	it("walks back page by page until the first answer, across page boundaries", async () => {
+		const oracle = fakeOracle(LOGGED, { finalizeTimestamp: FINALIZED });
+		const claim = await lookup(oracle, 45n);
+		expect(claim.answers).toEqual(ANSWERS);
+		expect(claim.balances).toEqual({ [PROPOSER]: 0n, [CHALLENGER]: 0n });
+		// The second answer starts a page and the first one ends the next page, which is the last
+		// one requested.
+		expect(oracle.ranges).toEqual([
+			[956n, 1000n],
+			[911n, 955n],
+			[866n, 910n],
+		]);
+		expect(claimArguments(claim).answers).toEqual([YES, NO, YES]);
+	});
+
+	it("requests nothing for a question without answers", async () => {
+		const oracle = fakeOracle([], {
+			finalizeTimestamp: 0n,
+			finalized: false,
+			historyHash: zeroHash,
+		});
+		const claim = await lookup(oracle, 45n);
+		expect(claim.answers).toEqual([]);
+		expect(claim.balances).toEqual({});
+		expect(oracle.ranges).toEqual([]);
+	});
+
+	it("searches from the snapshot block while the question is still open", async () => {
+		const oracle = fakeOracle([{ ...A1, block: HEAD - 10n }], {
+			finalizeTimestamp: (HEAD - 10n) * BLOCK_TIME + TIMEOUT,
+			finalized: false,
+			historyHash: H1,
+		});
+		const claim = await lookup(oracle, 100n);
+		expect(claim.answers).toEqual([A1]);
+		expect(oracle.ranges).toEqual([[HEAD - 99n, HEAD]]);
+	});
+
+	it("refuses a history whose first answer is not within a timeout of the oldest", async () => {
+		const oracle = fakeOracle(LOGGED.slice(1), { finalizeTimestamp: FINALIZED });
+		await expect(lookup(oracle, 45n)).rejects.toThrow(
+			`answer history of question ${QUESTION_ID} is incomplete: no answer before history ` +
+				`hash ${H2} from block 821`,
+		);
+		// The page starting at block 821 is the first that reaches a timeout (50 blocks) before
+		// the second answer at block 911.
+		expect(oracle.ranges.at(-1)).toEqual([821n, 865n]);
+	});
+
+	it("refuses a finalized question without any answer within a timeout of it", async () => {
+		const oracle = fakeOracle([], { finalizeTimestamp: FINALIZED });
+		await expect(lookup(oracle, 45n)).rejects.toThrow("no answer before its finalization");
+	});
+
+	it.each([0n, -1n])("refuses a block page size of %s", async (blockPageSize) => {
+		const oracle = fakeOracle(LOGGED, { finalizeTimestamp: FINALIZED });
+		await expect(lookup(oracle, blockPageSize)).rejects.toThrow("block page size must be positive");
+		expect(oracle.ranges).toEqual([]);
 	});
 });
