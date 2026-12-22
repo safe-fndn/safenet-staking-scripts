@@ -56,6 +56,8 @@ import {
 export type ExportConfiguration = CarSource & {
 	/** Ethereum mainnet: staking, the governance contracts, ENS and the drop. */
 	stakingClient: Client;
+	/** The most blocks one `eth_getLogs` request on the staking chain may cover. */
+	stakingBlockPageSize: bigint;
 	stakingAddress: Address;
 	stakingStartBlock?: bigint;
 	delegateRegistryAddress: Address;

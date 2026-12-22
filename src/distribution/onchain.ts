@@ -4,6 +4,7 @@ import { type Address, type Client, type Hex, keccak256, toHex } from "viem";
 import { getBlockNumber, getContractEvents, readContract } from "viem/actions";
 import { REALITY_ETH_ERC20_ABI, REALITY_MODULE_ABI } from "../abi.js";
 import { type Backoff, backoff } from "../utils/backoff.js";
+import { minBigInt } from "../utils/math.js";
 import { buildQuestion, type Proposal } from "./transactions.js";
 
 export type ProposalQuestion = {
@@ -28,7 +29,8 @@ export type OnchainProposal = {
 
 /**
  * Finds every question the module asked from the inclusive `fromBlock` through the latest block
- * (or an explicit snapshot). Matching is exact question text, independent of the nonce-0 ID in
+ * (or an explicit snapshot), requesting the module's logs in ranges of at most `blockPageSize`
+ * blocks, as RPC nodes limit the range of `eth_getLogs`. Matching is exact question text, independent of the nonce-0 ID in
  * `proposal`. Questions are not filtered by proposal ID: a question for any other proposal ID
  * executes transactions that are not this distribution's if answered Yes, so it is different too. The current module mapping and execution flag belong to the question text hash,
  * shared by every re-ask. Missing oracle logs throw rather than imply there is no proposal.
@@ -40,24 +42,40 @@ export const findProposal = async (
 		oracle,
 		fromBlock,
 		blockNumber,
-	}: { module: Address; oracle: Address; fromBlock: bigint; blockNumber?: bigint },
+		blockPageSize,
+	}: {
+		module: Address;
+		oracle: Address;
+		fromBlock: bigint;
+		blockNumber?: bigint;
+		blockPageSize: bigint;
+	},
 	proposal: Pick<Proposal, "proposalId" | "transaction">,
 	options: { withBackoff?: Backoff } = {},
 ): Promise<OnchainProposal> => {
+	if (blockPageSize < 1n) {
+		throw new Error(`block page size must be positive, got ${blockPageSize}`);
+	}
 	const withBackoff = options.withBackoff ?? backoff({ debug: debug("safenet:onchain") });
 	const block = blockNumber ?? (await withBackoff(() => getBlockNumber(client, { cacheTime: 0 })));
 	const result: OnchainProposal = { blockNumber: block, matching: [], different: [] };
 	if (fromBlock > block) return result;
-	const logs = await withBackoff(() =>
-		getContractEvents(client, {
-			address: module,
-			abi: REALITY_MODULE_ABI,
-			eventName: "ProposalQuestionCreated",
-			fromBlock,
-			toBlock: block,
-			strict: true,
-		}),
-	);
+	const logs = [];
+	for (let from = fromBlock; from <= block; from += blockPageSize) {
+		const toBlock = minBigInt(from + blockPageSize - 1n, block);
+		logs.push(
+			...(await withBackoff(() =>
+				getContractEvents(client, {
+					address: module,
+					abi: REALITY_MODULE_ABI,
+					eventName: "ProposalQuestionCreated",
+					fromBlock: from,
+					toBlock,
+					strict: true,
+				}),
+			)),
+		);
+	}
 	const expected = buildQuestion(proposal.proposalId, [proposal.transaction.hash]);
 	const matching: ProposalQuestion[] = [];
 	const seen = new Set<Hex>();

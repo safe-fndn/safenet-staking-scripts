@@ -226,6 +226,7 @@ const fakeChain = (
 	});
 	const config: exporting.ExportConfiguration = {
 		stakingClient: client,
+		stakingBlockPageSize: 1000n,
 		stakingAddress: namedAddress("staking"),
 		// The proposal scan must not use a configured staking indexing start block.
 		stakingStartBlock: HEAD,

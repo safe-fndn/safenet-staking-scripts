@@ -24,7 +24,12 @@ const QUESTION = buildQuestion(PROPOSAL.proposalId, [PROPOSAL.transaction.hash])
 const FROM = 100n;
 const HEAD = 200n;
 const fastBackoff = backoff({ delays: [0, 0] });
-const SETTINGS = { module: CONFIG.module, oracle: CONFIG.oracle, fromBlock: FROM };
+const SETTINGS = {
+	module: CONFIG.module,
+	oracle: CONFIG.oracle,
+	fromBlock: FROM,
+	blockPageSize: 1000n,
+};
 
 type Log = {
 	address: Address;
@@ -356,6 +361,50 @@ describe("findProposal", () => {
 		expect(
 			await findProposal(chain.client, { ...SETTINGS, fromBlock: HEAD + 1n }, PROPOSAL),
 		).toEqual({ blockNumber: HEAD, matching: [], different: [] });
+		expect(chain.filters).toEqual([]);
+	});
+
+	it("pages module logs by the block page size, including questions on page boundaries", async () => {
+		const chain = fakeChain([
+			...pair(QUESTION, 0n, FROM),
+			...pair("first page end", 0n, FROM + 39n),
+			...pair("second page start", 0n, FROM + 40n),
+			...pair(QUESTION, 1n, HEAD),
+		]);
+		const result = await findProposal(chain.client, { ...SETTINGS, blockPageSize: 40n }, PROPOSAL, {
+			withBackoff: fastBackoff,
+		});
+		expect(result.matching.map(({ questionId }) => questionId)).toEqual([
+			questionId(QUESTION, CONFIG, 0n),
+			questionId(QUESTION, CONFIG, 1n),
+		]);
+		expect(result.different.map(({ question }) => question)).toEqual([
+			"first page end",
+			"second page start",
+		]);
+		const moduleRanges = chain.filters
+			.filter(({ address }) => address.toLowerCase() === CONFIG.module.toLowerCase())
+			.map(({ fromBlock, toBlock }) => [BigInt(fromBlock), BigInt(toBlock)]);
+		expect(moduleRanges).toEqual([
+			[100n, 139n],
+			[140n, 179n],
+			[180n, 200n],
+		]);
+	});
+
+	it("requests a single block range for a page size of one block", async () => {
+		const chain = fakeChain();
+		await findProposal(chain.client, { ...SETTINGS, fromBlock: HEAD, blockPageSize: 1n }, PROPOSAL);
+		expect(chain.filters.map(({ fromBlock, toBlock }) => [fromBlock, toBlock])).toEqual([
+			[toHex(HEAD), toHex(HEAD)],
+		]);
+	});
+
+	it.each([0n, -1n])("refuses a block page size of %s", async (blockPageSize) => {
+		const chain = fakeChain();
+		await expect(
+			findProposal(chain.client, { ...SETTINGS, blockPageSize }, PROPOSAL),
+		).rejects.toThrow("block page size must be positive");
 		expect(chain.filters).toEqual([]);
 	});
 

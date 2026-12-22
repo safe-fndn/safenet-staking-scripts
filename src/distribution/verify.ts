@@ -58,7 +58,12 @@ export const verifyProposal = async (
 		const { module, oracle } = distribution.governance;
 		const onchain = await findProposal(
 			config.stakingClient,
-			{ module, oracle, fromBlock: from.number },
+			{
+				module,
+				oracle,
+				fromBlock: from.number,
+				blockPageSize: config.stakingBlockPageSize,
+			},
 			distribution.proposal,
 			{ withBackoff },
 		);
