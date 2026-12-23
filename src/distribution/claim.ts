@@ -19,10 +19,12 @@ import {
 	keccak256,
 	zeroHash,
 } from "viem";
-import { getBlockNumber, getContractEvents, readContract } from "viem/actions";
+import { getBlock, getBlockNumber, getContractEvents, readContract } from "viem/actions";
 import { REALITY_ETH_ERC20_ABI } from "../abi.js";
 import { type Backoff, backoff } from "../utils/backoff.js";
+import { blockAtTimestamp, TimestampAfterLatestBlockError } from "../utils/blocks.js";
 import { type TransactionBundle, transactionBundle } from "../utils/bundle.js";
+import { maxBigInt, minBigInt } from "../utils/math.js";
 
 /** One `LogNewAnswer` of a question, in the order the oracle recorded them. */
 export type Answer = {
@@ -57,18 +59,48 @@ export type ClaimArguments = {
 };
 
 /**
+ * The history hash after `answer`, given the history hash before it, as the oracle computes it.
+ */
+const nextHistoryHash = (previous: Hex, answer: Answer): Hex =>
+	keccak256(
+		encodePacked(
+			["bytes32", "bytes32", "uint256", "address", "bool"],
+			[previous, answer.answer, answer.bond, answer.user, answer.isCommitment],
+		),
+	);
+
+/**
  * Reads a question's claim state and every answer from the oracle at `blockNumber`, or at the
  * latest block if it is unset.
+ *
+ * The answers are found without scanning the chain from genesis, which public RPC nodes refuse
+ * and which would take far too many requests. Every answer sets the question's finalization to
+ * its own time plus the question's timeout, and the arbitrator's answer sets it to its own time,
+ * so the newest answer is at or before the finalization time and less than a timeout before it.
+ * Each answer also had to come before the previous one finalized, so it is less than a timeout
+ * after it. The `LogNewAnswer` logs are therefore requested backwards from the block at the
+ * finalization time, in ranges of at most `blockPageSize` blocks, until the oldest answer found
+ * hashes from the empty history: that is the first answer, so the history is complete. It throws
+ * if the scan goes a full timeout past the oldest answer found without reaching the first one,
+ * because the logs are then incomplete.
  */
 export const questionClaim = async (
 	client: Client,
-	{ oracle, questionId, blockNumber }: { oracle: Address; questionId: Hex; blockNumber?: bigint },
+	{
+		oracle,
+		questionId,
+		blockNumber,
+		blockPageSize,
+	}: { oracle: Address; questionId: Hex; blockNumber?: bigint; blockPageSize: bigint },
 	options: { withBackoff?: Backoff } = {},
 ): Promise<QuestionClaim> => {
+	if (blockPageSize < 1n) {
+		throw new Error(`block page size must be positive, got ${blockPageSize}`);
+	}
 	const withBackoff = options.withBackoff ?? backoff({ debug: debug("safenet:claim") });
 	const block = blockNumber ?? (await withBackoff(() => getBlockNumber(client, { cacheTime: 0 })));
 	const at = { address: oracle, abi: REALITY_ETH_ERC20_ABI, args: [questionId] as const };
-	const [finalized, finalizeTimestamp, historyHash, logs] = await Promise.all([
+	const [finalized, finalizeTimestamp, timeout, historyHash] = await Promise.all([
 		withBackoff(() =>
 			readContract(client, { ...at, functionName: "isFinalized", blockNumber: block }),
 		),
@@ -76,21 +108,25 @@ export const questionClaim = async (
 			readContract(client, { ...at, functionName: "getFinalizeTS", blockNumber: block }),
 		),
 		withBackoff(() =>
-			readContract(client, { ...at, functionName: "getHistoryHash", blockNumber: block }),
+			readContract(client, { ...at, functionName: "getTimeout", blockNumber: block }),
 		),
 		withBackoff(() =>
-			getContractEvents(client, {
-				address: oracle,
-				abi: REALITY_ETH_ERC20_ABI,
-				eventName: "LogNewAnswer",
-				args: { question_id: questionId },
-				fromBlock: 0n,
-				toBlock: block,
-				strict: true,
-			}),
+			readContract(client, { ...at, functionName: "getHistoryHash", blockNumber: block }),
 		),
 	]);
-	const users = [...new Set(logs.map(({ args }) => args.user))];
+	const answers = await answerHistory(
+		client,
+		{
+			oracle,
+			questionId,
+			blockNumber: block,
+			blockPageSize,
+			finalizeTimestamp: BigInt(finalizeTimestamp),
+			timeout: BigInt(timeout),
+		},
+		withBackoff,
+	);
+	const users = [...new Set(answers.map(({ user }) => user))];
 	const balances = await Promise.all(
 		users.map((user) =>
 			withBackoff(() =>
@@ -110,15 +146,100 @@ export const questionClaim = async (
 		finalized,
 		finalizeTimestamp: BigInt(finalizeTimestamp),
 		historyHash,
-		answers: logs.map(({ args }) => ({
-			answer: args.answer,
-			historyHash: args.history_hash,
-			user: args.user,
-			bond: args.bond,
-			isCommitment: args.is_commitment,
-		})),
+		answers,
 		balances: Object.fromEntries(users.map((user, i) => [user, balances[i]])),
 	};
+};
+
+/**
+ * Every answer to a question, oldest first, found as `questionClaim` describes. A question with no
+ * finalization time has no answers, and none are requested.
+ */
+const answerHistory = async (
+	client: Client,
+	{
+		oracle,
+		questionId,
+		blockNumber,
+		blockPageSize,
+		finalizeTimestamp,
+		timeout,
+	}: {
+		oracle: Address;
+		questionId: Hex;
+		blockNumber: bigint;
+		blockPageSize: bigint;
+		finalizeTimestamp: bigint;
+		timeout: bigint;
+	},
+	withBackoff: Backoff,
+): Promise<Answer[]> => {
+	if (finalizeTimestamp === 0n) {
+		return [];
+	}
+
+	// The last block at or before the finalization time, or the snapshot block while the question
+	// is still open. `blockAtTimestamp` reads the latest block, which may be past the snapshot.
+	let upper = blockNumber;
+	try {
+		const atFinalization = await blockAtTimestamp(
+			client,
+			{ timestamp: finalizeTimestamp },
+			withBackoff,
+		);
+		if (atFinalization !== null) {
+			upper = minBigInt(atFinalization.number, blockNumber);
+		}
+	} catch (err) {
+		if (!(err instanceof TimestampAfterLatestBlockError)) {
+			throw err;
+		}
+	}
+
+	const answers: (Answer & { timestamp: bigint })[] = [];
+	let toBlock = upper;
+	while (true) {
+		const fromBlock = maxBigInt(toBlock - blockPageSize + 1n, 0n);
+		const logs = await withBackoff(() =>
+			getContractEvents(client, {
+				address: oracle,
+				abi: REALITY_ETH_ERC20_ABI,
+				eventName: "LogNewAnswer",
+				args: { question_id: questionId },
+				fromBlock,
+				toBlock,
+				strict: true,
+			}),
+		);
+		answers.unshift(
+			...logs.map(({ args }) => ({
+				answer: args.answer,
+				historyHash: args.history_hash,
+				user: args.user,
+				bond: args.bond,
+				isCommitment: args.is_commitment,
+				timestamp: args.ts,
+			})),
+		);
+
+		const [oldest] = answers;
+		if (oldest !== undefined && nextHistoryHash(zeroHash, oldest) === oldest.historyHash) {
+			return answers.map(({ timestamp: _, ...answer }) => answer);
+		}
+
+		// The answer before the oldest one found, or the newest answer if none was found yet, came
+		// less than a timeout before it. Once this page starts that far back, it would have been
+		// found.
+		const { timestamp } = await withBackoff(() => getBlock(client, { blockNumber: fromBlock }));
+		if (fromBlock === 0n || timestamp <= (oldest?.timestamp ?? finalizeTimestamp) - timeout) {
+			throw new Error(
+				`answer history of question ${questionId} is incomplete: no answer before ` +
+					`${oldest === undefined ? "its finalization" : `history hash ${oldest.historyHash}`} ` +
+					`from block ${fromBlock}`,
+			);
+		}
+		toBlock = fromBlock - 1n;
+	}
 };
 
 /**

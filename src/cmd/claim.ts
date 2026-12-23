@@ -42,7 +42,12 @@ main(
 		);
 		const claim = await questionClaim(
 			client,
-			{ oracle, questionId: args.question, blockNumber },
+			{
+				oracle,
+				questionId: args.question,
+				blockNumber,
+				blockPageSize: args.stakingBlockPageSize,
+			},
 			{ withBackoff },
 		);
 		const [bundle, unclaimed] = claimBundle(oracle, claim);
